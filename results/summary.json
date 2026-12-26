@@ -31,6 +31,20 @@
       "accuracy": 62.0,
       "evidence_recall": 96.0
     },
+    "table_rag_scaled_calculator": {
+      "answered": 50,
+      "total": 50,
+      "correct": 35,
+      "accuracy": 70.0,
+      "evidence_recall": 96.0
+    },
+    "pageindex_verified_calculator": {
+      "answered": 50,
+      "total": 50,
+      "correct": 37,
+      "accuracy": 74.0,
+      "evidence_recall": 98.0
+    },
     "oracle_calculator": {
       "answered": 50,
       "total": 50,

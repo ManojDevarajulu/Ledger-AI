@@ -56,6 +56,56 @@ def test_calculator_condition_computes_the_models_formula():
     assert row["evidence_hit"] is True
 
 
+def test_scaled_calculator_uses_formula_rules_without_double_scaling():
+    q = {
+        "financebench_id": "q_scale",
+        "doc_name": "ACME_2022_10K",
+        "question": "What is FY2022 revenue in USD billions?",
+        "answer": "$8.70",
+        "evidence": [{"evidence_page_num": 1}],
+    }
+    row = fb.answer_question(
+        q,
+        "table_rag_scaled_calculator",
+        PAGES,
+        reply({"source_unit": "millions", "target_unit": "billions", "formula": "8738 / 1000"}),
+        top_k=1,
+    )
+    assert row["predicted"] == 8.738
+    assert row["correct"] is True
+
+
+def test_scaled_calculator_leaves_ratios_unscaled():
+    row = fb.answer_question(
+        QUESTION,
+        "table_rag_scaled_calculator",
+        PAGES,
+        reply({"source_unit": "ratio", "target_unit": "ratio", "formula": "200 / 500 * 100"}),
+        top_k=1,
+    )
+    assert row["predicted"] == 40.0
+    assert row["correct"] is True
+
+
+def test_pageindex_verified_calculator_navigates_and_self_corrects():
+    replies = iter([
+        json.dumps({"pages": [1]}),
+        json.dumps({"source_unit": "millions", "target_unit": "percent", "reasoning": "draft", "formula": "200 / 500"}),
+        json.dumps({"formula": "200 / 500 * 100"}),
+    ])
+    row = fb.answer_question(
+        QUESTION,
+        "pageindex_verified_calculator",
+        PAGES,
+        lambda system, user: next(replies),
+        top_k=1,
+    )
+    assert row["pages"] == [1]
+    assert row["evidence_hit"] is True
+    assert row["predicted"] == 40.0
+    assert row["correct"] is True
+
+
 def test_wrong_model_output_is_scored_wrong():
     row = fb.answer_question(QUESTION, "rag_calculator", PAGES, reply({"formula": "200 / 400 * 100"}), top_k=1)
     assert row["predicted"] == 50.0
