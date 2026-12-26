@@ -1,11 +1,9 @@
 document.addEventListener('DOMContentLoaded', () => {
     let filingsData = [];
     let selectedCase = null;
-    let currentAblationMode = 'full';
 
     // DOM Elements
     const filingSelect = document.getElementById('filingSelect');
-    const ablationSelect = document.getElementById('ablationSelect');
     const quickChips = document.getElementById('quickChips');
     const queryInput = document.getElementById('queryInput');
     const runQueryBtn = document.getElementById('runQueryBtn');
@@ -57,14 +55,6 @@ document.addEventListener('DOMContentLoaded', () => {
         // Auto load benchmark if empty
         if (benchmarkTableBody && benchmarkTableBody.children.length <= 1) {
             fetchBenchmark();
-        }
-    });
-
-    // 2. Pipeline Mode Change
-    ablationSelect.addEventListener('change', (e) => {
-        currentAblationMode = e.target.value;
-        if (selectedCase) {
-            executeQuery();
         }
     });
 
@@ -167,14 +157,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function renderQuickChips() {
         quickChips.innerHTML = '';
-        const sampleIds = ['fb_msft_01', 'fb_nvda_01', 'fb_aapl_02', 'fb_refusal_01', 'fb_amzn_02'];
+        const sampleIds = ['fb_msft_01', 'fb_nvda_01', 'fb_aapl_02', 'fb_amzn_02'];
         const samples = filingsData.filter(f => sampleIds.includes(f.case_id));
 
         samples.forEach(s => {
             const chip = document.createElement('button');
             chip.className = 'pill-chip';
             chip.type = 'button';
-            chip.textContent = s.is_refusal_case ? `${s.ticker}: Copilot Guidance` : `${s.ticker}: ${s.table_title.split(' ')[0]} Growth`;
+            chip.textContent = `${s.ticker}: ${s.table_title}`;
             chip.addEventListener('click', () => {
                 filingSelect.value = s.case_id;
                 selectFiling(s.case_id, true);
@@ -212,7 +202,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const payload = {
             case_id: selectedCase.case_id,
-            ablation_mode: currentAblationMode,
             custom_query: queryInput.value.trim()
         };
 
@@ -240,22 +229,17 @@ document.addEventListener('DOMContentLoaded', () => {
     function renderQueryResult(data) {
         statusBadge.className = 'status-pill';
 
-        if (data.status === 'VERIFIED') {
-            statusBadge.classList.add('status-verified');
-            statusBadge.textContent = 'VERIFIED';
-            heroMetricValue.textContent = data.numeric_result || 'Verified';
-            queryStatusNotice.textContent = 'Deterministic calculation matched grounded filing cells';
-        } else if (data.status === 'REFUSAL') {
-            statusBadge.classList.add('status-refusal');
-            statusBadge.textContent = 'REFUSAL GUARD';
-            heroMetricValue.textContent = 'REFUSED';
-            queryStatusNotice.textContent = 'Refused to hallucinate undisclosed or forward-looking metric';
-        } else {
-            statusBadge.classList.add('status-unverified');
-            statusBadge.textContent = 'UNVERIFIED';
-            heroMetricValue.textContent = data.numeric_result || 'Unverified';
-            queryStatusNotice.textContent = 'Heuristic answer without deterministic AST verification';
-        }
+        const views = {
+            CALCULATED: ['status-verified', 'CALCULATED', data.numeric_result, 'Python computed the formula the model wrote. Check the inputs against the table.'],
+            REFUSAL: ['status-refusal', 'REFUSED', 'REFUSED', 'No answer given'],
+            ERROR: ['status-refusal', 'ERROR', 'Error', 'The model call failed'],
+            UNVERIFIED: ['status-unverified', 'UNVERIFIED', 'Unverified', 'No computed result. Without an API key this is a keyword match.'],
+        };
+        const [css, badge, hero, notice] = views[data.status] || views.ERROR;
+        statusBadge.classList.add(css);
+        statusBadge.textContent = badge;
+        heroMetricValue.textContent = hero;
+        queryStatusNotice.textContent = notice;
 
         synthesisText.textContent = data.answer;
         tableTitleTag.textContent = data.table_title || 'Financial Statement';
@@ -266,7 +250,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (data.formula) {
             traceFormula.textContent = data.formula;
         } else {
-            traceFormula.textContent = data.status === 'REFUSAL' ? 'Halted by Calibrated Refusal Guard' : 'None (Ablation mode bypasses AST verifier)';
+            traceFormula.textContent = data.status === 'REFUSAL' ? 'Refused' : 'No formula';
         }
 
         // Cited Cells Tags
@@ -350,42 +334,39 @@ document.addEventListener('DOMContentLoaded', () => {
         tableContainer.appendChild(table);
     }
 
-    // 5. Benchmark Fetcher
+    // 5. Saved benchmark results
     function fetchBenchmark() {
         if (!runBenchmarkBtn) return;
         runBenchmarkBtn.disabled = true;
-        benchmarkTableBody.innerHTML = '<tr><td colspan="6" class="benchmark-loading">Running 4-way ablation benchmark over 20 test cases...</td></tr>';
 
         fetch('/api/benchmark')
             .then(res => res.json())
-            .then(data => {
-                renderBenchmarkTable(data.benchmark || []);
-            })
+            .then(renderBenchmarkTable)
             .catch(err => {
                 console.error("Benchmark error:", err);
-                benchmarkTableBody.innerHTML = '<tr><td colspan="6" class="benchmark-loading" style="color:var(--color-rose)">Failed to execute benchmark harness.</td></tr>';
+                benchmarkTableBody.innerHTML = '<tr><td colspan="5" class="benchmark-loading">Could not load results.</td></tr>';
             })
             .finally(() => {
                 runBenchmarkBtn.disabled = false;
             });
     }
 
-    function renderBenchmarkTable(results) {
+    function renderBenchmarkTable(data) {
+        const rows = Object.entries(data.conditions || {});
         benchmarkTableBody.innerHTML = '';
-        results.forEach(r => {
+        if (!rows.length) {
+            benchmarkTableBody.innerHTML = '<tr><td colspan="5" class="benchmark-loading">No saved run. Use: python src/eval_runner.py</td></tr>';
+            return;
+        }
+        document.getElementById('benchmarkDesc').textContent = `${data.dataset}. Model: ${data.model}.`;
+        rows.forEach(([name, r]) => {
             const tr = document.createElement('tr');
-            if (r.name.includes('Ledger')) {
-                tr.classList.add('row-accent');
-            }
-
-            tr.innerHTML = `
-                <td><strong>${r.name}</strong></td>
-                <td>${r.recall_at_1}%</td>
-                <td>${r.accuracy}%</td>
-                <td>${r.math_error_rate}%</td>
-                <td>${r.refusal_precision}%</td>
-                <td>${r.duration_sec}s</td>
-            `;
+            [name, `${r.answered} / ${r.total}`, r.correct, `${r.accuracy}%`,
+             r.evidence_recall === null ? '-' : `${r.evidence_recall}%`].forEach(value => {
+                const td = document.createElement('td');
+                td.textContent = value;
+                tr.appendChild(td);
+            });
             benchmarkTableBody.appendChild(tr);
         });
     }

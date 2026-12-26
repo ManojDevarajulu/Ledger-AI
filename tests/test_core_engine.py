@@ -84,14 +84,14 @@ def test_hybrid_retriever_rrf():
 def test_refusal_guard():
     guard = CalibratedRefusalGuard(confidence_floor=0.01)
     
-    # Non-disclosed query should refuse
+    # Forward-looking questions are refused
     refusal = guard.evaluate(
-        query="What was Microsoft Copilot standalone ARR in FY2022?",
+        query="What is Microsoft's revenue forecast for next year?",
         retrieved_context="Total revenue was $198,270 million.",
         retrieval_score=0.05
     )
     assert refusal.should_refuse is True
-    assert refusal.reason_category == "NON_DISCLOSED_METRIC"
+    assert refusal.reason_category == "FORWARD_LOOKING_OUT_OF_SCOPE"
 
     # Valid grounded query should accept
     acceptance = guard.evaluate(

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Ledger AI — SEC 10-K Financial Intelligence & Verification</title>
-    <meta name="description" content="Table-aware SEC 10-K retrieval engine with deterministic AST calculation verification and calibrated refusal guards.">
+    <meta name="description" content="Table-aware SEC 10-K retrieval engine with deterministic AST calculation verification and saved benchmark results.">
     
     <!-- Modern Sans & Monospace Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -49,17 +49,6 @@
                         Benchmark Matrix
                     </button>
                 </nav>
-
-                <!-- Pipeline Mode -->
-                <div class="pipeline-wrap">
-                    <label for="ablationSelect" class="pipeline-label">Pipeline:</label>
-                    <select id="ablationSelect" class="clean-select pipeline-select" aria-label="Pipeline Ablation">
-                        <option value="full" selected>Full Ledger (Verified AST)</option>
-                        <option value="hybrid">Hybrid (RRF Dense+BM25)</option>
-                        <option value="table_dense">Table-Aware Dense</option>
-                        <option value="naive">Naive Chunking</option>
-                    </select>
-                </div>
             </div>
         </header>
 
@@ -164,53 +153,29 @@
             <section class="benchmark-card">
                 <div class="benchmark-header">
                     <div>
-                        <h2 class="benchmark-title">Empirical Ablation Benchmark</h2>
-                        <p class="benchmark-desc">Evaluation harness across 20 curated SEC 10-K filings from Patronus AI's FinanceBench.</p>
+                        <h2 class="benchmark-title">FinanceBench Results</h2>
+                        <p class="benchmark-desc" id="benchmarkDesc">Public FinanceBench questions, numeric subset. Shows the last saved run.</p>
                     </div>
                     <button id="runBenchmarkBtn" class="refresh-btn">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
-                        <span>Re-Run Benchmark</span>
+                        <span>Reload Results</span>
                     </button>
-                </div>
-
-                <div class="kpi-grid">
-                    <div class="kpi-card">
-                        <span class="kpi-label">Full Pipeline Accuracy</span>
-                        <span class="kpi-value text-emerald">90.0%</span>
-                        <span class="kpi-note">18 / 20 cases correct</span>
-                    </div>
-                    <div class="kpi-card">
-                        <span class="kpi-label">Retrieval Recall@1</span>
-                        <span class="kpi-value text-emerald">90.0%</span>
-                        <span class="kpi-note">Hybrid BM25 + Dense RRF</span>
-                    </div>
-                    <div class="kpi-card">
-                        <span class="kpi-label">Calculation Hallucination</span>
-                        <span class="kpi-value text-emerald">0.0%</span>
-                        <span class="kpi-note">AST sandbox evaluation</span>
-                    </div>
-                    <div class="kpi-card">
-                        <span class="kpi-label">Refusal Precision</span>
-                        <span class="kpi-value text-emerald">100.0%</span>
-                        <span class="kpi-note">4 / 4 calibrated refusals</span>
-                    </div>
                 </div>
 
                 <div class="table-wrap">
                     <table class="benchmark-grid" id="benchmarkTable">
                         <thead>
                             <tr>
-                                <th>Ablation Pipeline</th>
-                                <th>Retrieval Recall@1</th>
-                                <th>Answer Accuracy</th>
-                                <th>Math Error Rate</th>
-                                <th>Refusal Precision</th>
-                                <th>Execution Latency</th>
+                                <th>Condition</th>
+                                <th>Answered</th>
+                                <th>Correct</th>
+                                <th>Accuracy</th>
+                                <th>Evidence page found</th>
                             </tr>
                         </thead>
                         <tbody id="benchmarkTableBody">
                             <tr>
-                                <td colspan="6" class="benchmark-loading">Click "Re-Run Benchmark" to execute evaluation harness.</td>
+                                <td colspan="5" class="benchmark-loading">Loading saved results...</td>
                             </tr>
                         </tbody>
                     </table>
@@ -220,11 +185,11 @@
 
         <!-- Minimalist Footer -->
         <footer class="shell-footer">
-            <span>Ledger AI &bull; Audit-Grade Financial RAG Engine</span>
-            <span>Deterministic Cell Verification &bull; Safe Python AST</span>
+            <span>Ledger AI &bull; Financial RAG over SEC filings</span>
+            <span>Model writes the formula, Python does the arithmetic</span>
         </footer>
     </div>
 
-    <script src="/static/app.js?v=3.0"></script>
+    <script src="/static/app.js?v=4.0"></script>
 </body>
 </html>

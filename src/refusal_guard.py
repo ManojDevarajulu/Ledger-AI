@@ -16,19 +16,6 @@ class CalibratedRefusalGuard:
     Guarantees strict safety boundaries on SEC filings.
     """
 
-    KNOWN_UNDISCLOSED_PATTERNS = [
-        "copilot arr",
-        "copilot revenue",
-        "project titan",
-        "prime subscriber",
-        "prime subscribers",
-        "subscriber count",
-        "fy2026 forecast",
-        "fy2027",
-        "future guidance",
-        "unreleased product"
-    ]
-
     FORWARD_LOOKING_KEYWORDS = [
         "forecast",
         "guidance",
@@ -65,21 +52,6 @@ class CalibratedRefusalGuard:
                         f"SEC 10-K filings report audited historical financial performance."
                     ),
                     insufficient_elements=[fwd_term]
-                )
-
-        # 2. Pattern check for known non-disclosed / non-GAAP items
-        for pattern in self.KNOWN_UNDISCLOSED_PATTERNS:
-            terms = pattern.split()
-            if all(t in query_lower for t in terms) and not all(t in context_lower for t in terms):
-                return RefusalDecision(
-                    should_refuse=True,
-                    confidence_score=0.99,
-                    reason_category="NON_DISCLOSED_METRIC",
-                    refusal_message=(
-                        f"REFUSAL: The requested metric ('{pattern}') is not reported or broken out "
-                        f"in the audited SEC 10-K financial tables."
-                    ),
-                    insufficient_elements=[pattern]
                 )
 
         # 3. Check for fiscal year temporal mismatch

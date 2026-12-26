@@ -20,8 +20,8 @@ def open_browser():
 
 def main():
     print("=" * 70)
-    print("  LEDGER AI // Audit-Grade Financial RAG Terminal")
-    print("  Table-Aware Retrieval + Deterministic Cell Verification")
+    print("  LEDGER AI // Financial RAG Terminal")
+    print("  Table-Aware Retrieval + Python Arithmetic")
     print("=" * 70)
     
     # Launch browser on separate thread

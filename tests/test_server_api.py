@@ -1,67 +1,55 @@
+import json
 import sys
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from fastapi.testclient import TestClient
-from web.server import app
 
-def test_server_endpoints():
-    client = TestClient(app)
-    
-    # 1. Test filings endpoint
-    resp = client.get("/api/filings")
-    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}"
-    filings = resp.json()["filings"]
-    assert len(filings) == 20, f"Expected 20 filings, got {len(filings)}"
-    print(f"PASS: /api/filings returned {len(filings)} cases.")
+from src.llm_client import LLMError
+from web import server
 
-    # 2. Test query endpoint (verified math)
-    query_payload = {
-        "case_id": "fb_msft_01",
-        "ablation_mode": "full"
-    }
-    q_resp = client.post("/api/query", json=query_payload)
-    assert q_resp.status_code == 200, f"Expected 200, got {q_resp.status_code}"
-    q_data = q_resp.json()
-    assert q_data["status"] == "VERIFIED"
-    assert q_data["numeric_result"] == "16.82%"
-    assert len(q_data["cited_cells"]) == 2
-    print(f"PASS: /api/query verified result: {q_data['numeric_result']}")
+client = TestClient(server.app)
 
-    # 3. Test refusal query endpoint
-    refusal_payload = {
-        "case_id": "fb_refusal_01",
-        "ablation_mode": "full"
-    }
-    r_resp = client.post("/api/query", json=refusal_payload)
-    assert r_resp.status_code == 200
-    r_data = r_resp.json()
-    assert r_data["status"] == "REFUSAL"
-    print(f"PASS: /api/query refusal triggered correctly: {r_data['refusal_reason']}")
 
-    # 4. Test benchmark endpoint
-    b_resp = client.get("/api/benchmark")
-    assert b_resp.status_code == 200
-    b_data = b_resp.json()
-    assert len(b_data["benchmark"]) == 4
-    ledger_row = b_data["benchmark"][3]
-    assert ledger_row["accuracy"] >= 80.0
-    print(f"PASS: /api/benchmark returned 4 ablations. Full Ledger Accuracy: {ledger_row['accuracy']}%")
+def ask(monkeypatch, outcome):
+    def synthesize(**_):
+        if isinstance(outcome, Exception):
+            raise outcome
+        return server.FinancialSynthesis(**outcome)
 
-    # 5. Test health endpoint
-    h_resp = client.get("/api/health")
-    assert h_resp.status_code == 200
-    h_data = h_resp.json()
-    assert h_data["status"] == "HEALTHY"
-    assert h_data["cached_filings"] >= 20
-    print(f"PASS: /api/health returned status: {h_data['status']}")
+    monkeypatch.setattr(server.llm_agent, "api_key", "test-key")
+    monkeypatch.setattr(server.llm_agent, "synthesize", synthesize)
+    return client.post("/api/query", json={"case_id": "fb_msft_01"}).json()
 
-    # 6. Test static index.html
-    idx_resp = client.get("/")
-    assert idx_resp.status_code == 200
-    assert "LEDGER" in idx_resp.text
-    print("PASS: / (index.html) successfully served.")
 
-if __name__ == "__main__":
-    test_server_endpoints()
-    print("\nALL SERVER API TESTS PASSED (5/5)!")
+def test_answer_is_computed_from_the_models_formula(monkeypatch):
+    data = ask(monkeypatch, {"narrative": "n", "formula": "(2 - 1) / 1 * 100"})
+    assert data["status"] == "CALCULATED"
+    assert data["numeric_result"] == "100.00"
+
+
+def test_model_failure_is_shown_as_an_error(monkeypatch):
+    data = ask(monkeypatch, LLMError("quota"))
+    assert data["status"] == "ERROR"
+    assert data["numeric_result"] is None
+
+
+def test_without_a_model_nothing_is_marked_calculated(monkeypatch):
+    monkeypatch.setattr(server.llm_agent, "api_key", "")
+    data = client.post("/api/query", json={"case_id": "fb_msft_01"}).json()
+    assert data["status"] == "UNVERIFIED"
+    assert data["numeric_result"] is None
+
+
+def test_benchmark_endpoint_returns_the_saved_file(monkeypatch, tmp_path):
+    saved = tmp_path / "summary.json"
+    saved.write_text(json.dumps({"model": "m", "conditions": {}}), encoding="utf-8")
+    monkeypatch.setattr(server, "RESULTS_PATH", saved)
+    assert client.get("/api/benchmark").json() == {"model": "m", "conditions": {}}
+
+
+def test_pages_and_filings_load():
+    assert len(client.get("/api/filings").json()["filings"]) == 20
+    assert client.get("/api/health").json()["status"] == "HEALTHY"
+    assert "LEDGER" in client.get("/").text

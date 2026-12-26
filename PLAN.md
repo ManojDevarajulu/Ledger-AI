@@ -8,7 +8,7 @@
 
 - [x] **Milestone 1: Hardened Environment & FinanceBench Ingestion**
   - Pin secure dependencies (`fastapi`, `uvicorn`, `pydantic`, `rank-bm25`, `numpy`, `openai`, `beautifulsoup4`).
-  - Curate 20 SEC 10-K benchmark cases from Patronus AI's FinanceBench (including refusal cases).
+  - Hand-type 20 sample tables (now used only by the web demo).
   - Add data integrity verification tests (`tests/test_data_integrity.py`).
 
 - [x] **Milestone 2: Core Processing & Verification Engine**
@@ -20,7 +20,7 @@
 
 - [x] **Milestone 3: Benchmark Evaluation Runner**
   - Build `src/eval_runner.py` measuring 4-way ablation pipeline performance across all 20 benchmark cases.
-  - Validate 90.0% answer accuracy and reduced calculation error on verified pipeline in < 0.20s.
+  - Replaced: the first runner scored by question ID. See README for the real benchmark.
 
 - [x] **Milestone 4: Interactive Financial Terminal UI**
   - Build FastAPI service (`web/server.py`).

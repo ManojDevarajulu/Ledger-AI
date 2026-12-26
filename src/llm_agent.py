@@ -1,9 +1,9 @@
 import os
 import re
-import json
 from typing import Dict, Any, Optional, List
 from pydantic import BaseModel, Field
-import httpx
+
+from src.llm_client import ChatClient, parse_json_reply
 
 class CitedCell(BaseModel):
     row: str
@@ -31,7 +31,8 @@ class FinancialLLMAgent:
     4. Passes the expression to the sandboxed AST Verifier to eliminate LLM arithmetic hallucinations.
     
     Supports both OpenAI-compatible endpoints (when API key is provided)
-    and an offline heuristic extraction engine (for local testing/CI).
+    and a keyword-matching fallback for demos without a key. That fallback is
+    not a model, and its answers are marked unverified.
     """
 
     SYSTEM_PROMPT = """You are an audit-grade financial analyst for SEC Form 10-K filings.
@@ -57,7 +58,7 @@ Rules:
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
         model: Optional[str] = None,
-        timeout: float = 20.0
+        timeout: float = 60.0
     ):
         self.api_key = api_key or os.getenv("OPENAI_API_KEY", "")
         self.base_url = (base_url or os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")).rstrip("/")
@@ -78,15 +79,11 @@ Rules:
         fiscal_year: int
     ) -> FinancialSynthesis:
         """
-        Executes generative financial reasoning over the retrieved table context.
-        Uses OpenAI when API key is configured; otherwise uses deterministic fallback engine.
+        Asks the configured model. A failed call raises; it is never replaced
+        by the keyword matcher, which is only used when no API key is set.
         """
         if self.is_live_llm_enabled:
-            try:
-                return self._call_live_llm(query, retrieved_context, table_title, company, fiscal_year)
-            except Exception as e:
-                # Log error and fall back gracefully to local engine
-                print(f"[LLMAgent] External LLM call failed ({e}); falling back to local extractor.")
+            return self._call_live_llm(query, retrieved_context, table_title, company, fiscal_year)
 
         return self._local_deterministic_synthesis(query, retrieved_context, table_title, company, fiscal_year)
 
@@ -109,36 +106,20 @@ Audited Statement Excerpt:
 Question:
 {query}"""
 
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json"
-        }
+        client = ChatClient(self.base_url, self.api_key, self.model, timeout=self.timeout, retries=2)
+        parsed = parse_json_reply(client(self.SYSTEM_PROMPT, user_prompt))
+        if parsed is None:
+            raise ValueError("The model did not return JSON")
 
-        payload = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": self.SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt}
-            ],
-            "response_format": {"type": "json_object"},
-            "temperature": 0.0
-        }
 
-        with httpx.Client(timeout=self.timeout) as client:
-            resp = client.post(f"{self.base_url}/chat/completions", headers=headers, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-            raw_content = data["choices"][0]["message"]["content"]
-            parsed = json.loads(raw_content)
-
-            return FinancialSynthesis(
-                narrative=parsed.get("narrative", "Analysis synthesized from audited filing tables."),
-                cited_cells=parsed.get("cited_cells", []),
-                formula=parsed.get("formula"),
-                should_refuse=parsed.get("should_refuse", False),
-                refusal_reason=parsed.get("refusal_reason"),
-                model_name=self.model
-            )
+        return FinancialSynthesis(
+            narrative=parsed.get("narrative") or "",
+            cited_cells=parsed.get("cited_cells") or [],
+            formula=parsed.get("formula"),
+            should_refuse=parsed.get("should_refuse", False),
+            refusal_reason=parsed.get("refusal_reason"),
+            model_name=self.model
+        )
 
     def _local_deterministic_synthesis(
         self,
@@ -149,8 +130,8 @@ Question:
         fiscal_year: int
     ) -> FinancialSynthesis:
         """
-        High-precision deterministic local reasoning engine.
-        Extracts cited variables and formulates equations from structured table chunks.
+        Keyword matcher used when no API key is set. It picks the row sharing the
+        most words with the question. It does not reason about the question.
         """
         lines = [l.strip() for l in context.split("\n") if l.strip()]
         

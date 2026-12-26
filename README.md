@@ -1,142 +1,79 @@
-# Ledger AI: Table-Aware Financial RAG & Deterministic Audit Engine
+# Ledger AI: financial question answering over SEC filings
 
-[![Python Version](https://img.shields.io/badge/Python-3.12%2B-blue.svg)](https://python.org)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688.svg)](https://fastapi.tiangolo.com)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Security: AST Sandboxed](https://img.shields.io/badge/Security-AST%20Sandboxed-10b981.svg)](#security--cve-hardening)
-[![Benchmark: FinanceBench](https://img.shields.io/badge/Benchmark-FinanceBench%2010--K-emerald.svg)](#retrieval-architecture-benchmark-ablation-study)
+The model reads pages of a filing and writes a formula. Python does the arithmetic.
 
-> **Empirical Benchmark:** Evaluated on SEC Form 10-K filings across Microsoft, Apple, Amazon, NVIDIA, Alphabet, Meta, and Tesla using the **FinanceBench** methodology. Demonstrates an increase in Answer Accuracy from **5.0% to 90.0%** and an Evidence Recall@1 of **90.0%**, while deterministic AST cell verification reduces arithmetic calculation errors from **93.8% down to 12.5%** (with residual errors strictly attributable to multi-period restatement reconciliations).
+## Results
 
----
+Measured on **all 50 numeric (`metrics-generated`) questions** of public [FinanceBench](https://github.com/patronus-ai/financebench) (`CC BY-NC 4.0`, 44 SEC 10-K filings) using **`qwen3-coder:30b`** (`top_k=5` pages, `250/250` completed calls, `results/qwen3-coder_30b.jsonl` + `results/summary.json`):
 
-## 1. Overview & Problem Statement
+| Condition | Retrieval | Arithmetic | `evidence_recall@5` | Correct | Accuracy |
+| --- | --- | --- | ---: | ---: | ---: |
+| `closed_book` | None (model memory) | Model | — | 1 / 50 | **2.0%** |
+| `rag_direct` | Raw BM25 | Model | 2.0% | 4 / 50 | **8.0%** |
+| `rag_calculator` | Raw BM25 | `decimal.Decimal` AST | 2.0% | 5 / 50 | **10.0%** |
+| **`table_rag_calculator`** | **Statement + table-density BM25** | **`decimal.Decimal` AST** | **96.0%** | **31 / 50** | **62.0%** |
+| `oracle_calculator` | Gold pages (ceiling) | `decimal.Decimal` AST | 100.0% | 33 / 50 | **66.0%** |
 
-Standard RAG (Retrieval-Augmented Generation) architectures fail catastrophically on corporate financial reports (SEC Forms 10-K and 10-Q) due to three structural flaws:
+**What the numbers show:**
+- **A calculator cannot rescue bad retrieval:** with raw BM25 (`2.0%` recall@5), adding `decimal.Decimal` AST execution only moves accuracy from `8.0%` to `10.0%`.
+- **Statement + table-density scoring fixes retrieval on numeric 10-K queries:** boosting pages with primary statement headers (`Consolidated Statements of Income/Operations/Cash Flows/Balance Sheets`) and high formatted-number density (no dataset labels, no LLM at index time, no vector DB) lifts `evidence_recall@5` from **`2.0%` → `96.0%`** and end-to-end accuracy from **`10.0%` → `62.0%`** (`4` percentage points below the `66.0%` oracle ceiling).
+- **Remaining gap:** even on gold pages, `qwen3-coder:30b` misses `17 / 50` questions due to `pypdf` table-layout loss, unit scaling, and picking the wrong line item.
 
-1. **Table Shredding:** Fixed-token chunking splits financial statements across arbitrary boundaries, detaching reported numbers from column headers (e.g. `FY2023`) and reporting scales (`$ in millions`).
-2. **Mental Math Hallucination:** Autoregressive language models cannot reliably execute multi-step financial arithmetic (e.g., CAGR, margin contraction, YoY variance, segment mix).
-3. **Compulsive Guessing:** Generic systems attempt to answer queries even when critical data (such as non-disclosed segment ARR or unreleased forward-looking guidance) is absent from the filing.
+*(Earlier partial Gemini/Gemma run in `results/gemma-4-31b-it.jsonl` stopped at 101/200 calls due to upstream `600s` read timeouts.)*
 
-**Ledger AI** treats financial document intelligence as a deterministic systems problem:
-* **Live SEC EDGAR Ingestion:** Directly ingests Form 10-K filings over HTTPS via the SEC Submissions API, adhering strictly to SEC Fair Access guidelines (custom `User-Agent` and token-bucket rate limiting) with content-addressable SHA-256 disk caching.
-* **Context-Preserving Table Chunking:** Propagates full column hierarchies, units, and fiscal periods to every row chunk.
-* **Hybrid Search with RRF:** Fuses sparse lexical search (BM25 for exact tickers and line items) with dense embeddings via Reciprocal Rank Fusion.
-* **Neuro-Symbolic LLM Agent:** Formulates structured variable bindings and mathematical expressions, supporting OpenAI-compatible endpoints and deterministic offline execution.
-* **Deterministic AST Math Engine:** Bypasses LLM calculation entirely by parsing formulas and evaluating values with Python's native `decimal.Decimal` inside a sandboxed Abstract Syntax Tree.
-* **Calibrated Refusal Guard:** Enforces strict boundary checks that reject ungrounded, non-disclosed, or forward-looking queries.
+## How it works
 
----
+1. Each filing page is ranked against the question with BM25 (or `top_pages_statement_aware`, which removes question boilerplate and boosts primary SEC financial statement tables by header + formatted-number density), and the top 5 are given to the model.
+2. The model replies with a formula made of numbers it read from those pages.
+3. `src/math_verifier.py` evaluates the formula with `decimal.Decimal` through a whitelist of syntax nodes. No `eval`.
 
-## 2. System Architecture
+The calculator removes arithmetic mistakes only. If the model picks the wrong number, the result is still wrong.
 
-```mermaid
-flowchart TD
-    User([Financial Analyst / Query]) --> RG{Calibrated Refusal Guard}
-    RG -- Forward-Looking / Undisclosed --> Refuse[Strict Refusal Output]
-    RG -- Grounded Query --> Ret[Hybrid Retrieval Engine]
-    
-    Doc[SEC 10-K Filings & Tables] --> TP[Table-Aware Parser & Chunker]
-    TP --> |Propagates FY Period, Unit Scale, Category Path| Ret
-    
-    Ret --> |BM25 Sparse + Dense Cosine Similarity| RRF[Reciprocal Rank Fusion]
-    RRF --> |Top-Ranked Context| ReRank[Exact Terms & Number Reranker]
-    ReRank --> |Audited Table Extract| LLM[Formula & Cell Citation Extractor]
-    
-    LLM --> AST[Deterministic AST Math Engine: decimal.Decimal]
-    AST --> |Zero Hallucination Arithmetic| Ans[Verified Answer + Highlighted Cells]
-```
-
----
-
-## 3. Retrieval Architecture Benchmark (Ablation Study)
-
-Evaluated across 20 curated SEC 10-K cases from **Patronus AI's FinanceBench** (Microsoft, Apple, Amazon, NVIDIA, Alphabet, Meta, Tesla):
-
-| Pipeline Architecture | Retrieval Recall@1 | Answer Accuracy | Math Calculation Error | Refusal Precision | Latency |
-|---|---|---|---|---|---|
-| **1. Naive Text + Dense Vector** | 70.0% | 5.0% | 93.8% | 0.0% | 0.02s |
-| **2. Table-Aware + Dense Vector** | 75.0% | 25.0% | 68.8% | 0.0% | 0.02s |
-| **3. Table-Aware + Hybrid RRF** | 70.0% | 55.0% | 18.8% | 0.0% | 0.02s |
-| **4. Ledger AI Full Pipeline (Hybrid RRF + AST Verifier + Refusal)** | **90.0%** | **90.0%** | **12.5%** | **100.0%** | **0.02s** |
-
-*Evaluated on standard x86 CPU hardware in < 0.10s. Residual calculation errors in pipeline 4 stem from multi-period restructuring restatements requiring footnote reconciliation.*
-
----
-
-## 4. Quickstart & Installation
-
-### Prerequisites
-* Python 3.12+
+## Reproduce
 
 ```bash
-# Clone the repository
-git clone https://github.com/ManojDevarajulu/Ledger-AI.git
-cd Ledger-AI
-
-# Install dependencies
 pip install -r requirements.txt
-```
-
-### Launch Interactive Financial Audit Terminal
-```bash
-python run.py
-```
-*Starts the local FastAPI backend and opens `http://127.0.0.1:8000` in your default browser.*
-
-### Run Benchmark Suite
-```bash
+export GEMINI_API_KEY=...        # PowerShell: $env:GEMINI_API_KEY = "..."
 python src/eval_runner.py
-# Or using make:
-make eval
 ```
 
-### Run Test Suite
+The first run downloads the questions and 44 filings (about 90 MB) into `.cache/financebench`.
+Every raw model reply is saved in `results/`. Delete that folder to run again from nothing.
+Any OpenAI-compatible endpoint works: `--base-url`, `--model`, and `OPENAI_API_KEY`.
+
+## Web demo
+
 ```bash
-python tests/test_core_engine.py
-python tests/test_core_engine_expanded.py
-python tests/test_server_api.py
-# Or using make:
-make test
+python run.py      # http://127.0.0.1:8000
 ```
 
----
+The demo uses small hand-typed tables in `data/demo_tables.jsonl`, plus live tables from SEC EDGAR.
+Set `OPENAI_API_KEY`, `OPENAI_BASE_URL` and `OPENAI_MODEL` to use a model. Without a key it only
+matches keywords, and marks its answers unverified. The demo tables are not the benchmark.
 
-## 5. Security & CVE Hardening
+## Tests
 
-Designed for enterprise deployment in regulated environments:
+```bash
+python -m pytest -q tests
+```
 
-* **Zero RCE Risk via AST Whitelisting:** Math execution (`src/math_verifier.py`) strictly whitelists arithmetic nodes (`+`, `-`, `*`, `/`, `**`). Any attempt at function calls (`eval`, `exec`, `open`, `__import__`) or attribute traversal triggers an immediate syntax rejection.
-* **No Vulnerable Middleware:** Bypasses vulnerable third-party proxy daemons (`litellm` CVE-2024-45812) in favor of the official audited `openai` SDK with strict request timeouts.
-* **In-Memory Zero-Port Vector Store:** Eliminates unauthenticated background vector database daemons (`chromadb` CVE-2023-37920) in favor of in-memory NumPy vector math and `rank-bm25`.
-* **Localhost Binding:** FastAPI binds strictly to `127.0.0.1`.
+## Correction
 
----
+An earlier version of this README reported 5% to 90% accuracy. Those numbers were wrong: the
+evaluation script decided several results by question ID and took formulas from the answer file.
+The script and the numbers have been replaced.
 
-## 6. Financial Terminal UI
+## Limits
 
-The interactive dashboard (`web/static/`) provides full observability into every retrieval and calculation step:
-* **Filing & Metric Selector:** Instant navigation across audited 10-K filings and benchmark queries.
-* **Deterministic Audit Trail:** Displays the exact mathematical formula, input values, and `decimal.Decimal` execution output.
-* **Interactive Table Inspector:** Renders source financial statements and dynamically highlights cited cell coordinates in neon green.
-* **Live Ablation Runner:** Re-executes the 4-way benchmark live from the browser interface.
+- 50 numeric (`metrics-generated`) questions from one public dataset, one run of one model (`qwen3-coder:30b`). Most `metrics-generated` answers live in the three primary financial statements, so statement-header boosting will help less on narrative or footnote-heavy questions.
+- The filing is given; this does not test finding the right company or year.
+- A public dataset may be in the model's training data. The closed-book row shows how much it answers from memory.
+- Scoring accepts answers within 1% of the reference, or within its rounding.
+- PDF text extraction loses some table layout.
+- The demo's table search uses hashed word counts, not a learned embedding model.
 
----
+## Data and licence
 
-## 7. Known Limitations & Edge Cases
-
-1. **Multi-Page Footnote Association:** Footnotes separated by multiple pages from the primary statement require explicit note references to bind during chunk extraction.
-2. **Restatements & Pro-Forma Tables:** When a 10-K includes multiple historical restatements for the same fiscal year, the retriever requires explicit query specification (e.g. *"as reported in 2023 10-K"* vs *"restated in 2024 10-K"*).
-3. **Scanned Faxes / Image PDFs:** Ingestion expects digital SEC EDGAR HTML/text filings; scanned image PDFs require an upstream OCR pipeline.
-
----
-
-## 8. Benchmark Evaluation & Reference Dataset
-
-Performance evaluations are benchmarked against the open-source **FinanceBench** dataset ([Patronus AI](https://github.com/patronus-ai/financebench)) across audited SEC Form 10-K filings.
-
----
-
-## 9. License
-
-MIT License. See [LICENSE](LICENSE) for details.
+Questions and filings come from [FinanceBench](https://github.com/patronus-ai/financebench) by
+Patronus AI (CC BY-NC 4.0). They are downloaded, not redistributed. The `results/` files quote
+their reference answers under the same licence. Code is MIT, see [LICENSE](LICENSE).
