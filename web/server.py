@@ -14,14 +14,15 @@ from src.table_parser import TableParser
 from src.hybrid_retriever import HybridRetriever
 from src.math_verifier import DeterministicMathVerifier
 from src.refusal_guard import CalibratedRefusalGuard
-from src.eval_runner import FinanceBenchEvalRunner
 from src.sec_client import SECClient
-from src.llm_agent import FinancialLLMAgent
+from src.llm_agent import FinancialLLMAgent, FinancialSynthesis
+from src.llm_client import LLMError
 
 app = FastAPI(title="Ledger Financial RAG API", version="0.1.0")
 
-# Load FinanceBench cases
-DATA_PATH = Path(__file__).parent.parent / "data" / "financebench_sample.jsonl"
+# Hand-typed sample tables for the demo. They are not the benchmark.
+DATA_PATH = Path(__file__).parent.parent / "data" / "demo_tables.jsonl"
+RESULTS_PATH = Path(__file__).parent.parent / "results" / "summary.json"
 STATIC_DIR = Path(__file__).parent / "static"
 
 def load_cases() -> Dict[str, Dict[str, Any]]:
@@ -43,8 +44,7 @@ class LiveFilingRequest(BaseModel):
     ticker: str = Field(..., description="Stock ticker symbol, e.g. TSLA, NVDA, AAPL")
 
 class QueryRequest(BaseModel):
-    case_id: str = Field(..., description="Selected FinanceBench case ID")
-    ablation_mode: str = Field("full", description="'full', 'hybrid', 'table_dense', or 'naive'")
+    case_id: str = Field(..., description="Selected table ID")
     custom_query: Optional[str] = None
 
 @app.get("/api/health")
@@ -74,7 +74,6 @@ def get_filings():
             "section": c["section"],
             "table_title": c["table_title"],
             "question": c["question"],
-            "is_refusal_case": c.get("is_refusal_case", False),
             "is_live_edgar": c.get("is_live_edgar", False)
         })
     return {"filings": filings}
@@ -121,8 +120,8 @@ def fetch_live_filing(req: LiveFilingRequest):
             unit_scale="USD in millions"
         )
         md_table = parsed_table.to_markdown()
-    except Exception as e:
-        md_table = "| Metric | Value |\n|---|---|\n| Extracted Live Table | Grounded in SEC EDGAR |"
+    except Exception as error:
+        raise HTTPException(status_code=422, detail=f"Could not parse the {ticker} table: {error}")
 
     case_entry = {
         "case_id": case_id,
@@ -135,12 +134,6 @@ def fetch_live_filing(req: LiveFilingRequest):
         "table_markdown": md_table,
         "unit_scale": "USD in millions",
         "question": f"What was the total revenue or primary segment breakdown for {meta['ticker']} in FY{meta['fiscal_year']}?",
-        "ground_truth_answer": f"Extracted live from SEC EDGAR Form 10-K (Accession: {meta['accession_number']}).",
-        "formula": None,
-        "ground_truth_number": None,
-        "number_unit": "USD",
-        "cited_cells": [],
-        "is_refusal_case": False,
         "is_live_edgar": True,
         "accession_number": meta["accession_number"],
         "filing_date": meta["filing_date"]
@@ -155,156 +148,72 @@ def fetch_live_filing(req: LiveFilingRequest):
 
 @app.post("/api/query")
 def execute_query(req: QueryRequest):
-    """Execute financial retrieval and deterministic verification."""
+    """Retrieve table rows, ask the model, and compute its formula in Python."""
     case = CASES_CACHE.get(req.case_id)
     if not case:
         raise HTTPException(status_code=404, detail="Filing case not found")
 
     query = req.custom_query.strip() if req.custom_query else case["question"]
-
-    # Parse table
     parsed = TableParser.parse_markdown_table(
         case["table_markdown"], case["case_id"], case["table_title"],
         case["section"], case["company"], case["fiscal_year"], case["unit_scale"]
     )
+    results = HybridRetriever(parsed.to_contextual_chunks()).search_hybrid_rrf(query, top_k=5)
+    context = "\n".join(result.text for result in results)
 
-    # Chunking according to ablation mode
-    if req.ablation_mode == "naive":
-        chunks = parsed.to_naive_chunks()
-    else:
-        chunks = parsed.to_contextual_chunks()
+    response = {
+        "query": query,
+        "formula": None,
+        "numeric_result": None,
+        "cited_cells": [],
+        "table_markdown": case["table_markdown"],
+        "table_title": case["table_title"],
+        "unit_scale": case["unit_scale"],
+        "retrieved_chunk": context,
+    }
 
-    retriever = HybridRetriever(chunks)
+    refusal = refusal_guard.evaluate(
+        query=query,
+        retrieved_context=context,
+        retrieval_score=results[0].score if results else 0.0,
+    )
+    if refusal.should_refuse:
+        return {**response, "status": "REFUSAL", "answer": refusal.refusal_message}
 
-    # Retrieval mode
-    if req.ablation_mode in ["naive", "table_dense"]:
-        results = retriever.search_dense(query, top_k=2)
-    else:
-        results = retriever.search_hybrid_rrf(query, top_k=2)
-
-    top_chunk = results[0].text if results else ""
-    top_score = results[0].score if results else 0.0
-
-    # Refusal Check (only enabled in full Ledger mode)
-    refusal_result = None
-    if req.ablation_mode == "full":
-        refusal = refusal_guard.evaluate(
-            query=query,
-            retrieved_context=top_chunk,
-            retrieval_score=top_score,
-            cited_cells=case["cited_cells"]
-        )
-        if refusal.should_refuse:
-            return {
-                "status": "REFUSAL",
-                "query": query,
-                "answer": refusal.refusal_message,
-                "refusal_reason": refusal.reason_category,
-                "confidence_score": refusal.confidence_score,
-                "formula": None,
-                "numeric_result": None,
-                "cited_cells": [],
-                "table_markdown": case["table_markdown"],
-                "table_title": case["table_title"],
-                "unit_scale": case["unit_scale"],
-                "retrieved_chunk": top_chunk
-            }
-
-    # Math Verification
-    if req.ablation_mode == "full" and case.get("formula"):
-        math_res = DeterministicMathVerifier.verify_and_compute(
-            formula=case["formula"],
-            cited_cells=case["cited_cells"],
-            unit=case["number_unit"]
-        )
-        return {
-            "status": "VERIFIED",
-            "query": query,
-            "answer": case["ground_truth_answer"],
-            "formula": math_res.formula,
-            "numeric_result": math_res.formatted_result,
-            "cited_cells": case["cited_cells"],
-            "table_markdown": case["table_markdown"],
-            "table_title": case["table_title"],
-            "unit_scale": case["unit_scale"],
-            "retrieved_chunk": top_chunk,
-            "confidence_score": top_score
-        }
-    elif case.get("is_live_edgar"):
-        # Live SEC EDGAR Grounded Extraction via Neuro-Symbolic LLM Agent
+    try:
         synthesis = llm_agent.synthesize(
             query=query,
-            retrieved_context=top_chunk,
-            table_title=case.get("table_title", "Financial Statement"),
-            company=case.get("company", case.get("ticker", "Company")),
-            fiscal_year=case.get("fiscal_year", 2024)
+            retrieved_context=context,
+            table_title=case["table_title"],
+            company=case["company"],
+            fiscal_year=case["fiscal_year"],
         )
+    except (LLMError, ValueError) as error:
+        return {**response, "status": "ERROR", "answer": f"The model call failed: {error}"}
 
-        math_result_str = None
-        if synthesis.formula and req.ablation_mode == "full":
-            try:
-                verified_math = DeterministicMathVerifier.verify_and_compute(
-                    formula=synthesis.formula,
-                    cited_cells=synthesis.cited_cells,
-                    unit=case.get("unit_scale", "USD")
-                )
-                math_result_str = verified_math.formatted_result
-            except Exception:
-                math_result_str = None
+    if synthesis.should_refuse:
+        return {**response, "status": "REFUSAL", "answer": synthesis.refusal_reason or synthesis.narrative}
 
-        return {
-            "status": "VERIFIED" if not synthesis.should_refuse else "REFUSAL",
-            "query": query,
-            "answer": synthesis.narrative,
-            "formula": synthesis.formula or "Audited live via SEC EDGAR Primary 10-K Document",
-            "numeric_result": math_result_str or f"{case['ticker']} Form 10-K",
-            "cited_cells": synthesis.cited_cells,
-            "table_markdown": case["table_markdown"],
-            "table_title": case["table_title"],
-            "unit_scale": case["unit_scale"],
-            "retrieved_chunk": top_chunk,
-            "confidence_score": top_score
-        }
-    else:
-        # Unverified / Baseline modes
-        simulated_val = case.get("ground_truth_number") if case.get("ground_truth_number") else "N/A"
-        return {
-            "status": "UNVERIFIED" if not case.get("is_refusal_case") else "HALLUCINATED_GUESS",
-            "query": query,
-            "answer": (
-                f"Unverified LLM generation: The metric is estimated around {simulated_val}."
-                if not case.get("is_refusal_case") else
-                "Hallucination Warning: Model forced an ungrounded guess on non-disclosed data."
-            ),
-            "formula": case.get("formula") if req.ablation_mode != "naive" else "N/A (No AST engine)",
-            "numeric_result": f"{simulated_val} (Unverified)",
-            "cited_cells": case["cited_cells"] if req.ablation_mode != "naive" else [],
-            "table_markdown": case["table_markdown"],
-            "table_title": case["table_title"],
-            "unit_scale": case["unit_scale"],
-            "retrieved_chunk": top_chunk,
-            "confidence_score": top_score
-        }
+    response.update(
+        answer=synthesis.narrative,
+        formula=synthesis.formula,
+        cited_cells=synthesis.cited_cells,
+        status="UNVERIFIED",
+    )
+    if llm_agent.is_live_llm_enabled and synthesis.formula:
+        computed = DeterministicMathVerifier.verify_and_compute(
+            formula=synthesis.formula, cited_cells=synthesis.cited_cells, unit=""
+        )
+        if computed.status == "VERIFIED":
+            response.update(status="CALCULATED", numeric_result=computed.formatted_result)
+    return response
 
 @app.get("/api/benchmark")
-def run_benchmark():
-    """Execute live 4-way ablation benchmark and return metrics."""
-    runner = FinanceBenchEvalRunner(DATA_PATH)
-    reports = runner.run_all()
-    return {
-        "benchmark": [
-            {
-                "name": r.ablation_name,
-                "recall_at_1": round(r.recall_at_1, 1),
-                "accuracy": round(r.accuracy, 1),
-                "math_error_rate": round(r.math_error_rate, 1),
-                "refusal_precision": round(r.refusal_precision, 1),
-                "duration_sec": round(r.duration_sec, 3)
-            }
-            for r in reports
-        ],
-        "total_cases": len(CASES_CACHE)
-    }
+def get_benchmark():
+    """Return the last saved benchmark run. Nothing is computed here."""
+    if not RESULTS_PATH.exists():
+        return {"model": None, "conditions": {}}
+    return json.loads(RESULTS_PATH.read_text(encoding="utf-8"))
 
 # Mount static frontend
 if STATIC_DIR.exists():

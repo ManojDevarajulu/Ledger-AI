@@ -1,5 +1,6 @@
 import math
 import re
+import zlib
 from typing import List, Dict, Any, Tuple, Optional
 import numpy as np
 from rank_bm25 import BM25Okapi
@@ -32,7 +33,7 @@ class InMemDenseEmbedding:
             return vec
         for tok in tokens:
             # Deterministic hash projection into embedding dimensions
-            h = hash(tok) % self.vocab_dim
+            h = zlib.crc32(tok.encode("utf-8")) % self.vocab_dim
             vec[h] += 1.0
         norm = np.linalg.norm(vec)
         if norm > 0:

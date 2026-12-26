@@ -1,6 +1,6 @@
 # Ledger AI: Technical Architecture & System Specification
 
-> **System Overview:** Ledger AI is an audit-grade financial question answering engine engineered for SEC Forms 10-K and 10-Q filings. It eliminates arithmetic hallucinations by combining table-aware contextual chunking, hybrid search (BM25 + Dense RRF), a sandboxed AST math engine with `decimal.Decimal`, and a calibrated refusal guard.
+> **System Overview:** Ledger AI is a financial question answering project for SEC Forms 10-K and 10-Q filings. The model writes a formula and a whitelisted `decimal.Decimal` evaluator computes it. The benchmark uses BM25 page retrieval over real filings; the web demo uses table rows.
 
 ---
 
@@ -16,7 +16,7 @@ Ledger-AI/
 ├── README.md                        # Documentation, benchmarks, and API usage
 ├── LICENSE                          # MIT License
 ├── data/
-│   └── financebench_sample.jsonl    # Curated SEC 10-K benchmark cases (FinanceBench)
+│   └── demo_tables.jsonl            # Hand-typed sample tables for the web demo
 ├── src/
 │   ├── __init__.py
 │   ├── sec_client.py                # Live SEC EDGAR client with fair-access rate limiting & disk cache
@@ -24,8 +24,8 @@ Ledger-AI/
 │   ├── hybrid_retriever.py          # BM25 + Dense search with weighted RRF & reranking
 │   ├── llm_agent.py                 # Neuro-symbolic LLM agent with structured JSON reasoning
 │   ├── math_verifier.py             # AST-whitelisted decimal.Decimal execution engine
-│   ├── refusal_guard.py             # Calibrated refusal guard (temporal & non-disclosed boundaries)
-│   └── eval_runner.py               # 4-way ablation benchmark evaluation runner
+│   ├── refusal_guard.py             # Keyword check for forward-looking questions
+│   └── eval_runner.py               # FinanceBench runner (see README)
 ├── web/
 │   ├── server.py                    # FastAPI service exposing query, live EDGAR, and health endpoints
 │   └── static/                      # Minimalist Financial Research Terminal UI
@@ -33,7 +33,7 @@ Ledger-AI/
 │       ├── style.css
 │       └── app.js
 └── tests/
-    ├── test_data_integrity.py       # Benchmark fixture validation
+    ├── test_data_integrity.py       # Checks demo tables carry no answers
     ├── test_core_engine.py          # Unit tests for parser, retriever, and verifier
     ├── test_core_engine_expanded.py # Tests for CAGR, variable resolution, and prefiltering
     ├── test_sec_client.py           # Unit tests for SEC EDGAR CIK resolution & table extraction
@@ -95,6 +95,6 @@ sequenceDiagram
 * **High Precision:** Evaluates using Python's `decimal.Decimal` (28-digit precision).
 * **Advanced Financial Math:** Supports CAGR, compound interest, symbolic variable bindings, and scale conversions (thousands to millions).
 
-### 3.4 Calibrated Refusal Guard (`src/refusal_guard.py`)
+### 3.4 Refusal Guard (`src/refusal_guard.py`)
 * **Safety Thresholds:** Refuses queries when retrieval confidence falls below threshold.
 * **Boundary Checks:** Rejects forward-looking projections and temporal queries outside the filing's reported years.
